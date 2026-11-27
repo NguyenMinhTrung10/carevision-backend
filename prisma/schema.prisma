@@ -1,0 +1,282 @@
+// CareVision AI - schema theo ERD trong hồ sơ (Phần 5.2).
+// Mọi bảng nghiệp vụ đều có organizationId để tách dữ liệu giữa các bệnh viện (multi-tenant).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  ADMIN
+  NURSE
+  FAMILY
+}
+
+enum EventSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum AlertStatus {
+  PENDING
+  ACKNOWLEDGED
+  FALSE_ALARM
+  RESOLVED
+}
+
+enum DeviceType {
+  EDGE_AI_BOX
+  SMART_CAMERA
+}
+
+enum DeviceStatus {
+  PENDING
+  ONLINE
+  OFFLINE
+  REVOKED
+}
+
+enum CameraStatus {
+  UNKNOWN
+  ONLINE
+  OFFLINE
+}
+
+model Organization {
+  id          String        @id @default(uuid())
+  name        String
+  // Sau bao nhiêu giây cảnh báo nghiêm trọng chưa ai tiếp nhận thì leo thang. 0 = tắt.
+  escalationSeconds Int     @default(120)
+  createdAt   DateTime      @default(now())
+  facilities  Facility[]
+  users       User[]
+  wards       Ward[]
+  rooms       Room[]
+  patients    Patient[]
+  cameras     Camera[]
+  edgeDevices EdgeDevice[]
+  events      BehaviorEvent[]
+  alerts      Alert[]
+  careLogs    CareLog[]
+}
+
+model Facility {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  createdAt      DateTime     @default(now())
+  wards          Ward[]
+  rooms          Room[]
+  cameras        Camera[]
+  edgeDevices    EdgeDevice[]
+  events         BehaviorEvent[]
+
+  @@index([organizationId])
+}
+
+model User {
+  id             String         @id @default(uuid())
+  organizationId String
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  email          String         @unique
+  passwordHash   String
+  fullName       String
+  role           Role
+  active         Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  refreshTokens  RefreshToken[]
+  careLogs       CareLog[]
+  handledAlerts  Alert[]
+
+  @@index([organizationId])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model Ward {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facilityId     String
+  facility       Facility     @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  name           String
+  rooms          Room[]
+
+  @@index([organizationId])
+}
+
+model Room {
+  id             String          @id @default(uuid())
+  organizationId String
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facilityId     String
+  facility       Facility        @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  wardId         String?
+  ward           Ward?           @relation(fields: [wardId], references: [id], onDelete: SetNull)
+  code           String
+  name           String
+  patients       Patient[]
+  cameras        Camera[]
+  events         BehaviorEvent[]
+
+  @@unique([organizationId, code])
+  @@index([facilityId])
+}
+
+// Hồ sơ bệnh nhân chỉ dùng mã giả danh, không lưu tên thật (hồ sơ Phần 5.2).
+model Patient {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  roomId         String?
+  room           Room?        @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  pseudonymCode  String
+  createdAt      DateTime     @default(now())
+
+  @@unique([organizationId, pseudonymCode])
+}
+
+model EdgeDevice {
+  id                    String          @id @default(uuid())
+  organizationId        String
+  organization          Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facilityId            String
+  facility              Facility        @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  deviceCode            String          @unique
+  deviceType            DeviceType      @default(EDGE_AI_BOX)
+  status                DeviceStatus    @default(PENDING)
+  firmwareVersion       String?
+  registrationCodeHash  String?
+  registrationExpiresAt DateTime?
+  tokenHash             String?         @unique
+  lastHeartbeatAt       DateTime?
+  createdAt             DateTime        @default(now())
+  cameras               Camera[]
+  events                BehaviorEvent[]
+
+  @@index([organizationId])
+}
+
+model Camera {
+  id             String          @id @default(uuid())
+  organizationId String
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facilityId     String
+  facility       Facility        @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  roomId         String
+  room           Room            @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  edgeDeviceId   String?
+  edgeDevice     EdgeDevice?     @relation(fields: [edgeDeviceId], references: [id], onDelete: SetNull)
+  code           String
+  name           String
+  status         CameraStatus    @default(UNKNOWN)
+  enabled        Boolean         @default(true)
+  lastSeenAt     DateTime?
+  events         BehaviorEvent[]
+
+  @@unique([organizationId, code])
+  @@index([roomId])
+}
+
+model AiModel {
+  id          String   @id @default(uuid())
+  name        String
+  version     String
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  @@unique([name, version])
+}
+
+model BehaviorEvent {
+  id             String        @id @default(uuid())
+  eventId        String
+  organizationId String
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facilityId     String
+  facility       Facility      @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  roomId         String
+  room           Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  cameraId       String
+  camera         Camera        @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+  deviceId       String
+  device         EdgeDevice    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  eventType      String
+  severity       EventSeverity
+  confidence     Float
+  modelName      String
+  modelVersion   String
+  occurredAt     DateTime
+  snapshotKey    String?
+  videoClipKey   String?
+  createdAt      DateTime      @default(now())
+  alert          Alert?
+
+  @@unique([organizationId, eventId])
+  @@index([organizationId, occurredAt])
+}
+
+model Alert {
+  id              String        @id @default(uuid())
+  organizationId  String
+  organization    Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  behaviorEventId String        @unique
+  behaviorEvent   BehaviorEvent @relation(fields: [behaviorEventId], references: [id], onDelete: Cascade)
+  status          AlertStatus   @default(PENDING)
+  createdAt       DateTime      @default(now())
+  handledAt       DateTime?
+  escalatedAt     DateTime?
+  handledById     String?
+  handledBy       User?         @relation(fields: [handledById], references: [id], onDelete: SetNull)
+  careLogs        CareLog[]
+
+  @@index([organizationId, status, createdAt])
+}
+
+model CareLog {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  alertId        String
+  alert          Alert        @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  userId         String?
+  user           User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action         String
+  note           String?
+  createdAt      DateTime     @default(now())
+
+  @@index([alertId])
+}
+
+// Nhật ký truy cập: không gắn khoá ngoại để không bị xoá theo dữ liệu nghiệp vụ.
+model AuditLog {
+  id             String   @id @default(uuid())
+  organizationId String?
+  actorType      String
+  actorId        String?
+  action         String
+  resource       String?
+  resourceId     String?
+  ip             String?
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+}
